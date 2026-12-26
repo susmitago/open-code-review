@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -541,5 +542,55 @@ func TestNaturalRequestShape(t *testing.T) {
 	}
 	if !strings.Contains(req.User, "Unfinished request") {
 		t.Fatalf("user prompt missing pending explanation: %q", req.User)
+	}
+}
+
+func TestNaturalStringEncodedArguments(t *testing.T) {
+	suffix := []string{"--format", "json", "--audience", "human", "--color", "never"}
+	tests := []struct {
+		name  string
+		reply string
+		want  []string
+	}{
+		{"review", `{"action":"review","review":"{\"type\": \"workspace\"}","extra":["--no-filter"]}`, []string{"review", "--no-filter"}},
+		{"review and extra", `{"action":"review","review":"{\"type\":\"commit\",\"commit\":\"HEAD\"}","extra":"[\"--no-filter\"]"}`, []string{"review", "--commit", "HEAD", "--no-filter"}},
+		{"scan", `{"action":"scan","scan":"{\"paths\":[\"cooler.py\"]}"}`, []string{"scan", "--path", "cooler.py"}},
+		{"scan paths", `{"action":"scan","scan":{"paths":"[\"cooler.py\"]"}}`, []string{"scan", "--path", "cooler.py"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newTestParser(&fakeLLM{call: intentCall(t, tt.reply)}, nil)
+			r, err := p.Parse(context.Background(), "x", NewState())
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			got := requireIntent(t, r)
+			for _, arg := range append(tt.want, suffix...) {
+				if !slices.Contains(got, arg) {
+					t.Errorf("args = %q, missing %q", got, arg)
+				}
+			}
+		})
+	}
+}
+
+func TestNaturalStringEncodedArgumentsStayStrict(t *testing.T) {
+	for name, reply := range map[string]string{
+		"not json":              `{"action":"review","review":"workspace"}`,
+		"empty string":          `{"action":"review","review":""}`,
+		"unknown field":         `{"action":"review","review":"{\"type\":\"workspace\",\"bogus\":1}"}`,
+		"unknown field, object": `{"action":"review","review":{"type":"workspace","bogus":1}}`,
+		"trailing data":         `{"action":"review","review":"{\"type\":\"workspace\"}{}"}`,
+		"encoded twice":         `{"action":"review","review":"\"{\\\"type\\\":\\\"workspace\\\"}\""}`,
+		"forbidden flag":        `{"action":"review","review":{"type":"workspace"},"extra":"[\"--repo\"]"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newTestParser(&fakeLLM{call: intentCall(t, reply)}, nil)
+			r, err := p.Parse(context.Background(), "x", NewState())
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			requireReject(t, r)
+		})
 	}
 }

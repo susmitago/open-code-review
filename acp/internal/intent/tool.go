@@ -4,6 +4,7 @@
 package intent
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -16,9 +17,9 @@ type rawIntent struct {
 	Action   string     `json:"action"`
 	Review   *rawReview `json:"review"`
 	Scan     *rawScan   `json:"scan"`
-	Extra    []string   `json:"extra"`
+	Extra    rawList    `json:"extra"`
 	Question string     `json:"question"`
-	Missing  []string   `json:"missing"`
+	Missing  rawList    `json:"missing"`
 	Reason   string     `json:"reason"`
 	Hint     string     `json:"hint"`
 }
@@ -31,7 +32,46 @@ type rawReview struct {
 }
 
 type rawScan struct {
-	Paths []string `json:"paths"`
+	Paths rawList `json:"paths"`
+}
+
+type rawList []string
+
+// Some models send a nested object or array as a string holding its JSON, for
+// example "review": "{\"type\": \"workspace\"}". The value is unambiguous, so
+// the nested types accept both forms.
+
+func (r *rawReview) UnmarshalJSON(data []byte) error {
+	type plain rawReview
+	return decodeNested(data, (*plain)(r))
+}
+
+func (s *rawScan) UnmarshalJSON(data []byte) error {
+	type plain rawScan
+	return decodeNested(data, (*plain)(s))
+}
+
+func (l *rawList) UnmarshalJSON(data []byte) error {
+	return decodeNested(data, (*[]string)(l))
+}
+
+// decodeNested decodes data into v after unwrapping at most one level of string
+// encoding. A custom UnmarshalJSON does not inherit DisallowUnknownFields from
+// the outer decoder, so it is set again here.
+func decodeNested(data []byte, v any) error {
+	if len(data) > 0 && data[0] == '"' {
+		var encoded string
+		if err := json.Unmarshal(data, &encoded); err != nil {
+			return err
+		}
+		data = []byte(encoded)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	return ensureEOF(dec)
 }
 
 const submitIntentDescription = "Submit exactly one parsed code-review request for the OpenCodeReview CLI."
